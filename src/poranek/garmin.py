@@ -11,6 +11,7 @@ from requests import RequestException
 log = logging.getLogger(__name__)
 
 HISTORY_DAYS = 28  # pełne dni przed dzisiejszym; sen pozwala na max 31 dni w zapytaniu
+ACTIVITY_DAYS = 180  # forma to średnia z 42 dni, a jej początek potrzebuje rozbiegu
 PAGE = 100
 
 
@@ -53,7 +54,7 @@ def fetch(client, today: date) -> dict:
         ),
         "vo2max": lambda: client.get_daily_vo2_max(start, today),
         "zones": client.get_heart_rate_zones,
-        "activities": lambda: _activities(client, start, today),
+        "activities": lambda: _activities(client, today - timedelta(days=ACTIVITY_DAYS), today),
     }
     raw = {
         "date": today.isoformat(),
