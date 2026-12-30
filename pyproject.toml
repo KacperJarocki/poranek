@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poranek"
+version = "0.1.0"
+description = "Poranne podsumowanie zdrowia i treningu z Garmin Connect"
+requires-python = ">=3.12"
+dependencies = [
+    # Oficjalny klient Garmina; nie ma go na PyPI, więc przypięty commit.
+    "garmin-connect-personal-api-python @ https://github.com/garmin/connect-personal-api-python/archive/958ef5883ba3b74f1b27a5c00dafc4e96351e723.tar.gz",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
