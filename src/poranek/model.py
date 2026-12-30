@@ -9,6 +9,9 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from statistics import median
 
+from .insights import budget, collect, drivers, fitness, intensity, volume
+from .workout import plan
+
 WEIGHTS = {"hrv": 0.30, "sleep": 0.25, "rhr": 0.15, "battery": 0.15, "load": 0.15}
 REST, EASY, MODERATE, HARD = range(4)
 HEADLINES = {
@@ -78,6 +81,11 @@ def parse_activity(raw, hr_zones=None):
         "name": raw.get("activityName") or "Bez nazwy",
         "sport": sport_of(kind),
         "virtual": "virtual" in kind.lower(),
+        "trail": "trail" in kind.lower(),
+        "zones": zones,
+        "hr": raw.get("averageHR"),
+        "speed": raw.get("averageSpeed"),
+        "power": raw.get("avgPower"),
         "minutes": (raw.get("duration") or 0) / 60,
         "load": load,
         "estimated": estimated,
@@ -223,12 +231,12 @@ def zone_range(zones, sport, level):
     return f"{low}+ ud./min w odcinkach" if level == HARD else f"{low}–{high - 1} ud./min"
 
 
-def options(level, activities, zones):
+def options(level, activities, zones, skip=None):
     """Propozycje z tego, co faktycznie robisz; czas z mediany Twoich sesji."""
     walk = {"title": "Spacer", "detail": "20–40 min, swobodnie"}
     if level == REST:
         return [walk, {"title": "Mobilność", "detail": "10–15 min rozciągania albo nic. Wolne też się liczy."}]
-    counts = Counter(a["sport"] for a in activities if a["sport"] not in ("walk", "other"))
+    counts = Counter(a["sport"] for a in activities if a["sport"] not in ("walk", "other", skip))
     found = []
     for sport, _ in counts.most_common(3):
         usual = median(a["minutes"] for a in activities if a["sport"] == sport)
@@ -253,7 +261,7 @@ def options(level, activities, zones):
     return found
 
 
-def analyze(raw):
+def analyze(raw, target=(10, 12)):
     today = raw["date"]
     yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
     nights = {s["calendarDate"]: s for s in raw.get("sleep") or [] if s.get("calendarDate")}
@@ -283,6 +291,9 @@ def analyze(raw):
 
     battery = daily.get("bodyBatteryAtWakeTime") if daily.get("calendarDate") == today else None
     load = load_view(activities, today)
+    month = [a for a in activities if a["date"] >= min(load["daily"])]
+    split = intensity(activities, today)
+    fit = fitness(activities, today)
 
     parts = {"hrv": hrv["score"], "sleep": sleep_score, "rhr": rhr["score"],
              "battery": battery, "load": load["score"]}
@@ -299,8 +310,11 @@ def analyze(raw):
         "sleep": sleep, "battery": battery, "load": load,
         "vo2max": vo2max_view(raw.get("vo2max")),
         "recent": sorted(activities, key=lambda a: a["start"] or "", reverse=True)[:5],
-        "estimated_load": any(a["estimated"] for a in activities),
-        "level": None, "headline": "Czekam na dane z nocy", "reasons": [], "options": [],
+        "estimated_load": any(a["estimated"] for a in month),
+        "level": None, "plan": None, "drivers": [],
+        "fitness": fit, "volume": volume(activities, load, fit, today, target), "intensity": split, "budget": budget(load, today),
+        "insights": collect(activities, nights, hrv_series, rhr_series, load, today),
+        "headline": "Czekam na dane z nocy", "reasons": [], "options": [],
     }
     if score is None:
         result["reasons"] = ["Zegarek jeszcze nie wysłał dzisiejszej nocy. Otwórz Garmin Connect "
@@ -308,24 +322,45 @@ def analyze(raw):
         return result
     hard_yesterday = any(a["hard"] for a in activities if a["date"] == yesterday)
     level, limits = pick_level(score, hrv, rhr, sleep["hours"], load, hard_yesterday, bool(done_today))
+    today_plan = None if done_today else plan(level, activities, raw.get("zones"), today, result["budget"], split, SPORT_NAMES)
+    if result["volume"]:
+        result["volume"]["today"] = room_today(result, month, level)
     result |= {
+        "plan": today_plan, "drivers": drivers(parts, WEIGHTS),
         "level": level, "headline": HEADLINES[level],
         "reasons": limits + describe(hrv, rhr, sleep_score, battery, limits),
-        "options": options(level, activities, raw.get("zones")),
+        "options": options(level, month, raw.get("zones"), today_plan and today_plan["sport"]),
     }
     return result
 
 
+def room_today(result, month, level):
+    """Najwięcej spokojnych minut na dziś: limit tygodnia, obciążenia i najdłuższej sesji."""
+    if level == REST:
+        return 0
+    calm = [a for a in month if not a["hard"] and a["minutes"] >= 20 and a["sport"] in ("run", "bike", "swim")]
+    if not calm:
+        return None
+    per_minute = median(a["load"] / a["minutes"] for a in calm)
+    limits = [result["volume"]["left"] * 60, max(a["minutes"] for a in calm) * 1.1]
+    if per_minute:
+        limits.append(result["budget"] / per_minute)
+    if level == EASY:
+        limits.append(median(a["minutes"] for a in calm))
+    return int(min(limits) / 5) * 5
+
+
 def describe(hrv, rhr, sleep_score, battery, limits):
     good, bad = [], []
-    if hrv["score"] is not None:
+    told = any("HRV" in text for text in limits)  # to ograniczenie mówi już o HRV i tętnie
+    if hrv["score"] is not None and not told:
         (bad if hrv["below"] else good).append("HRV poniżej Twojej normy." if hrv["below"] else "HRV w normie.")
     if sleep_score is not None:
         if sleep_score < 60:
             bad.append("Słaby sen.")
         elif sleep_score >= 80:
             good.append("Dobry sen.")
-    if rhr["diff"] is not None and rhr["diff"] >= 4:
+    if rhr["diff"] is not None and rhr["diff"] >= 4 and not told:
         bad.append(f"Tętno spoczynkowe o {rhr['diff']:.0f} wyższe niż zwykle.")
     if battery is not None and battery < 50:
         bad.append(f"Body Battery po przebudzeniu tylko {battery}.")

@@ -76,7 +76,7 @@ def make(tmp_path, key="dobry", **env):
 def test_fetch_and_page(garmin, tmp_path):
     app = make(tmp_path)
     app.refresh()
-    assert app.error is None and len(app.raw["activities"]) == 120
+    assert app.error is None and len(app.raw["activities"]) == 780
     assert "Co możesz dziś robić" in web.page(app)
     assert (tmp_path / "snapshot.json").stat().st_mode & 0o077 == 0
     assert make(tmp_path).summary()["score"] == app.summary()["score"]  # przeżywa restart
